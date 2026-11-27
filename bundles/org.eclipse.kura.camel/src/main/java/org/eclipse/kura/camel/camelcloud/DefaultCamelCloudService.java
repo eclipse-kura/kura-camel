@@ -36,12 +36,17 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
+import java.util.function.Consumer;
 import org.apache.camel.CamelContext;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.StartupListener;
 import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.impl.engine.DefaultShutdownStrategy;
+import org.apache.camel.spi.CamelEvent;
+import org.apache.camel.spi.CamelEvent.CamelContextStartedEvent;
+import org.apache.camel.spi.CamelEvent.CamelContextStoppingEvent;
 import org.apache.camel.spi.ShutdownStrategy;
+import org.apache.camel.support.EventNotifierSupport;
 import org.eclipse.kura.KuraErrorCode;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.cloudconnection.listener.CloudConnectionListener;
@@ -68,6 +73,15 @@ import org.slf4j.LoggerFactory;
  * application ID, application topic, QoS,
  * retain, priority and control, plus the optional device ID.
  * </p>
+ * <p>
+ * The connection state follows the lifecycle of the Camel context: registered
+ * {@link CloudConnectionListener}s are notified when the context has started
+ * and when it is stopping. Suspending and resuming the context are not
+ * notified: Camel emits the resumed event before the context is back in the
+ * started state. Message delivery is never
+ * confirmed, so {@link #publish(KuraMessage)} returns {@code null} and
+ * {@link CloudDeliveryListener}s are never called.
+ * </p>
  */
 public class DefaultCamelCloudService implements CamelCloudService {
 
@@ -81,13 +95,14 @@ public class DefaultCamelCloudService implements CamelCloudService {
     private final Map<String, String> baseEndpoints = new ConcurrentHashMap<>();
     private final Map<CloudSubscriberListener, Map<String, Object>> subscriptions = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<CloudConnectionListener> connectionListeners = new CopyOnWriteArrayList<>();
-    private final CopyOnWriteArrayList<CloudDeliveryListener> deliveryListeners = new CopyOnWriteArrayList<>();
+    private final ConnectionStateNotifier connectionStateNotifier = new ConnectionStateNotifier();
     private final Random messageIdRandom = new Random();
 
     public DefaultCamelCloudService(CamelContext camelContext) {
         this.camelContext = camelContext;
         this.producerTemplate = camelContext.createProducerTemplate();
         this.executorService = camelContext.getExecutorServiceManager().newThreadPool(this, "CamelCloudService", 0, 1);
+        this.camelContext.getManagementStrategy().addEventNotifier(this.connectionStateNotifier);
     }
 
     // Cloud connection manager API
@@ -189,12 +204,12 @@ public class DefaultCamelCloudService implements CamelCloudService {
 
     @Override
     public void registerCloudDeliveryListener(CloudDeliveryListener cloudDeliveryListener) {
-        this.deliveryListeners.add(cloudDeliveryListener);
+        // message delivery is never confirmed, so there is nothing to notify
     }
 
     @Override
     public void unregisterCloudDeliveryListener(CloudDeliveryListener cloudDeliveryListener) {
-        this.deliveryListeners.remove(cloudDeliveryListener);
+        // message delivery is never confirmed, so there is nothing to notify
     }
 
     // Camel specific API
@@ -205,11 +220,44 @@ public class DefaultCamelCloudService implements CamelCloudService {
     }
 
     public void dispose() {
+        this.camelContext.getManagementStrategy().removeEventNotifier(this.connectionStateNotifier);
         this.subscriptions.clear();
         this.camelContext.getExecutorServiceManager().shutdown(this.executorService);
     }
 
     // Helpers
+
+    /**
+     * Maps the Camel context lifecycle events to {@link CloudConnectionListener} calls
+     */
+    private final class ConnectionStateNotifier extends EventNotifierSupport {
+
+        ConnectionStateNotifier() {
+            setIgnoreExchangeEvents(true);
+            setIgnoreRouteEvents(true);
+            setIgnoreServiceEvents(true);
+            setIgnoreStepEvents(true);
+        }
+
+        @Override
+        public void notify(final CamelEvent event) {
+            if (event instanceof CamelContextStartedEvent) {
+                notifyConnectionListeners(CloudConnectionListener::onConnectionEstablished);
+            } else if (event instanceof CamelContextStoppingEvent) {
+                notifyConnectionListeners(CloudConnectionListener::onDisconnected);
+            }
+        }
+
+        private void notifyConnectionListeners(final Consumer<CloudConnectionListener> event) {
+            for (final CloudConnectionListener listener : DefaultCamelCloudService.this.connectionListeners) {
+                try {
+                    event.accept(listener);
+                } catch (Exception e) {
+                    logger.warn("Connection listener {} failed", listener, e);
+                }
+            }
+        }
+    }
 
     private static String routeId(String applicationId, String deviceId, String topic, Object listener) {
         return buildTopicName(applicationId, deviceId, topic) + "@" + System.identityHashCode(listener);

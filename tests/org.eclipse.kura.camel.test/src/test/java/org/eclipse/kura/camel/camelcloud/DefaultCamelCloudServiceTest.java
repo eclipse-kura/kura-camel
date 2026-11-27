@@ -36,6 +36,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -52,9 +54,13 @@ import org.apache.camel.Route;
 import org.apache.camel.ServiceStatus;
 import org.apache.camel.StartupListener;
 import org.apache.camel.builder.RouteBuilder;
+import org.apache.camel.spi.CamelEvent;
+import org.apache.camel.spi.EventNotifier;
 import org.apache.camel.spi.ExecutorServiceManager;
+import org.apache.camel.spi.ManagementStrategy;
 import org.apache.camel.spi.RouteController;
 import org.eclipse.kura.KuraException;
+import org.eclipse.kura.cloudconnection.listener.CloudConnectionListener;
 import org.eclipse.kura.cloudconnection.listener.CloudDeliveryListener;
 import org.eclipse.kura.cloudconnection.message.KuraMessage;
 import org.eclipse.kura.cloudconnection.subscriber.listener.CloudSubscriberListener;
@@ -62,6 +68,7 @@ import org.eclipse.kura.message.KuraPayload;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 /*
  * Unit test - no point in integration tests as it is not registered as a service.
@@ -72,6 +79,7 @@ public class DefaultCamelCloudServiceTest {
     private ExecutorServiceManager esmMock;
     private ExecutorService esMock;
     private ProducerTemplate producerMock;
+    private ManagementStrategy managementMock;
 
     @Before
     public void setUp() {
@@ -79,10 +87,18 @@ public class DefaultCamelCloudServiceTest {
         this.esmMock = mock(ExecutorServiceManager.class);
         this.esMock = mock(ExecutorService.class);
         this.producerMock = mock(ProducerTemplate.class);
+        this.managementMock = mock(ManagementStrategy.class);
 
         when(this.esmMock.newThreadPool(any(), anyString(), anyInt(), anyInt())).thenReturn(this.esMock);
         when(this.camelContextMock.getExecutorServiceManager()).thenReturn(this.esmMock);
         when(this.camelContextMock.createProducerTemplate()).thenReturn(this.producerMock);
+        when(this.camelContextMock.getManagementStrategy()).thenReturn(this.managementMock);
+    }
+
+    private EventNotifier registeredEventNotifier() {
+        final ArgumentCaptor<EventNotifier> captor = ArgumentCaptor.forClass(EventNotifier.class);
+        verify(this.managementMock).addEventNotifier(captor.capture());
+        return captor.getValue();
     }
 
     private static Map<String, Object> props(String appId, String topic) {
@@ -258,11 +274,59 @@ public class DefaultCamelCloudServiceTest {
     }
 
     @Test
+    public void testConnectionListenerNotifiedOnContextLifecycleEvents() throws Exception {
+        DefaultCamelCloudService dccs = new DefaultCamelCloudService(this.camelContextMock);
+        CloudConnectionListener listener = mock(CloudConnectionListener.class);
+        dccs.registerCloudConnectionListener(listener);
+        EventNotifier notifier = registeredEventNotifier();
+
+        notifier.notify(mock(CamelEvent.CamelContextStartedEvent.class));
+        notifier.notify(mock(CamelEvent.CamelContextSuspendingEvent.class));
+        notifier.notify(mock(CamelEvent.CamelContextResumedEvent.class));
+        notifier.notify(mock(CamelEvent.CamelContextStoppingEvent.class));
+        notifier.notify(mock(CamelEvent.CamelContextStoppedEvent.class));
+
+        // suspending and resuming are ignored
+        InOrder inOrder = inOrder(listener);
+        inOrder.verify(listener).onConnectionEstablished();
+        inOrder.verify(listener).onDisconnected();
+        inOrder.verifyNoMoreInteractions();
+    }
+
+    @Test
+    public void testUnregisteredConnectionListenerNotNotified() throws Exception {
+        DefaultCamelCloudService dccs = new DefaultCamelCloudService(this.camelContextMock);
+        CloudConnectionListener listener = mock(CloudConnectionListener.class);
+        dccs.registerCloudConnectionListener(listener);
+        dccs.unregisterCloudConnectionListener(listener);
+
+        registeredEventNotifier().notify(mock(CamelEvent.CamelContextStartedEvent.class));
+
+        verifyNoInteractions(listener);
+    }
+
+    @Test
+    public void testFailingConnectionListenerDoesNotPreventOthersFromBeingNotified() throws Exception {
+        DefaultCamelCloudService dccs = new DefaultCamelCloudService(this.camelContextMock);
+        CloudConnectionListener failing = mock(CloudConnectionListener.class);
+        CloudConnectionListener other = mock(CloudConnectionListener.class);
+        doThrow(new IllegalStateException("test")).when(failing).onConnectionEstablished();
+        dccs.registerCloudConnectionListener(failing);
+        dccs.registerCloudConnectionListener(other);
+
+        registeredEventNotifier().notify(mock(CamelEvent.CamelContextStartedEvent.class));
+
+        verify(other).onConnectionEstablished();
+    }
+
+    @Test
     public void testDispose() {
         DefaultCamelCloudService dccs = new DefaultCamelCloudService(this.camelContextMock);
+        EventNotifier notifier = registeredEventNotifier();
 
         dccs.dispose();
 
+        verify(this.managementMock).removeEventNotifier(notifier);
         verify(this.esmMock).shutdown(this.esMock);
     }
 }
