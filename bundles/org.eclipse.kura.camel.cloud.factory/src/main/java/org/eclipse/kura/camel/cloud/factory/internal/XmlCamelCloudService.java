@@ -22,6 +22,7 @@ import static org.osgi.framework.Constants.SERVICE_PID;
 import java.io.ByteArrayInputStream;
 import java.util.Dictionary;
 import java.util.Hashtable;
+
 import org.apache.camel.ServiceStatus;
 import org.apache.camel.karaf.core.OsgiBeanRepository;
 import org.apache.camel.karaf.core.OsgiDefaultCamelContext;
@@ -30,7 +31,6 @@ import org.apache.camel.support.DefaultRegistry;
 import org.apache.camel.support.SimpleRegistry;
 import org.apache.camel.xml.in.ModelParser;
 import org.eclipse.kura.camel.bean.PayloadFactory;
-import org.eclipse.kura.camel.camelcloud.CamelCloudService;
 import org.eclipse.kura.camel.camelcloud.DefaultCamelCloudService;
 import org.eclipse.kura.camel.cloud.KuraCloudComponent;
 import org.eclipse.kura.cloudconnection.CloudConnectionManager;
@@ -44,8 +44,10 @@ import org.slf4j.LoggerFactory;
 /**
  * An service managing a single Camel context as {@link CloudEndpoint}
  * <p>
- * This service component does manage the lifecycle of a single {@link DefaultCamelCloudService}
- * instance. It will instantiate the Camel context and register the {@link CloudEndpoint} instance
+ * This service component does manage the lifecycle of a single
+ * {@link DefaultCamelCloudService}
+ * instance. It will instantiate the Camel context and register the
+ * {@link CloudEndpoint} instance
  * with OSGi.
  * </p>
  */
@@ -99,7 +101,7 @@ public class XmlCamelCloudService {
         this.router.addComponent("kura-cloud", cloudComponent);
 
         final RoutesDefinition routesDefinition = new ModelParser(
-                        new ByteArrayInputStream(this.configuration.getXml().getBytes()))
+                new ByteArrayInputStream(this.configuration.getXml().getBytes()))
                 .parseRoutesDefinition()
                 .orElseThrow(() -> new IllegalArgumentException("The route definition contains no <routes> element"));
         this.router.addRouteDefinitions(routesDefinition.getRoutes());
@@ -123,9 +125,8 @@ public class XmlCamelCloudService {
 
         this.handle = this.context.registerService(
                 new String[] {
-                    CloudEndpoint.class.getName(),
-                    CloudConnectionManager.class.getName(),
-                    CamelCloudService.class.getName()
+                        CloudEndpoint.class.getName(),
+                        CloudConnectionManager.class.getName()
                 },
                 this.service,
                 props);
