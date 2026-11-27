@@ -21,12 +21,10 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.util.HashMap;
 import java.util.List;
@@ -118,7 +116,7 @@ public class DefaultCamelCloudServiceRoutingTest {
 
         whenPublishing("topic", null, new byte[] {1, 2, 3});
 
-        thenAnIdIsReturned();
+        thenNoIdIsReturned();
         thenTheSubscriberReceivedBody(new byte[] {1, 2, 3});
         thenTheReceivedTopicIs("topic");
         thenTheReceivedDeviceIdIs(null);
@@ -190,13 +188,13 @@ public class DefaultCamelCloudServiceRoutingTest {
     }
 
     @Test
-    public void unregisteredDeliveryListenerReceivesNoMoreConfirmations() throws KuraException {
+    public void deliveryListenerIsNeverNotifiedOnPublish() throws KuraException {
         givenAStartedContext();
         givenARegisteredDeliveryListener();
 
-        whenPublishingThenUnregisteringThenPublishingAgain();
+        whenPublishing("t", null, new byte[0]);
 
-        thenOnlyTheFirstPublicationWasConfirmed();
+        thenTheDeliveryListenerWasNeverCalled();
     }
 
     /**
@@ -269,14 +267,6 @@ public class DefaultCamelCloudServiceRoutingTest {
         this.service.unregisterSubscriber(listener);
     }
 
-    private void whenPublishingThenUnregisteringThenPublishingAgain() throws KuraException {
-        whenPublishing("t", null, new byte[0]);
-        final String firstId = this.publishedId;
-        this.service.unregisterCloudDeliveryListener(this.deliveryListener);
-        whenPublishing("t", null, new byte[0]);
-        this.publishedId = firstId;
-    }
-
     /**
      * Then
      */
@@ -288,8 +278,8 @@ public class DefaultCamelCloudServiceRoutingTest {
         verifyNoInteractions(listener);
     }
 
-    private void thenAnIdIsReturned() {
-        assertNotNull(this.publishedId);
+    private void thenNoIdIsReturned() {
+        assertNull(this.publishedId);
     }
 
     private void thenTheSubscriberReceivedBody(final byte[] expected) throws InterruptedException {
@@ -314,9 +304,8 @@ public class DefaultCamelCloudServiceRoutingTest {
         assertEquals(expected, this.context.getRoutes().size());
     }
 
-    private void thenOnlyTheFirstPublicationWasConfirmed() {
-        verify(this.deliveryListener, times(1)).onMessageConfirmed(this.publishedId);
-        verifyNoMoreInteractions(this.deliveryListener);
+    private void thenTheDeliveryListenerWasNeverCalled() {
+        verifyNoInteractions(this.deliveryListener);
     }
 
     /**

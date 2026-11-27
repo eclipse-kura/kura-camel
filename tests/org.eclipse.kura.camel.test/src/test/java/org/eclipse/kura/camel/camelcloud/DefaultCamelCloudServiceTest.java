@@ -29,6 +29,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -38,6 +39,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.HashMap;
@@ -134,7 +136,7 @@ public class DefaultCamelCloudServiceTest {
 
         final String id = dccs.publish(new KuraMessage(payload, props));
 
-        assertNotNull(id);
+        assertNull(id);
         verify(this.producerMock).sendBodyAndHeaders(anyString(), any(), any());
     }
 
@@ -182,18 +184,15 @@ public class DefaultCamelCloudServiceTest {
     }
 
     @Test
-    public void testDeliveryListenerNotified() throws KuraException {
+    public void testDeliveryListenerNeverNotified() throws KuraException {
         DefaultCamelCloudService dccs = new DefaultCamelCloudService(this.camelContextMock);
 
         CloudDeliveryListener listener = mock(CloudDeliveryListener.class);
         dccs.registerCloudDeliveryListener(listener);
 
-        final String id = dccs.publish(new KuraMessage(new KuraPayload(), props("appId", "topic")));
-        verify(listener).onMessageConfirmed(id);
-
-        dccs.unregisterCloudDeliveryListener(listener);
         dccs.publish(new KuraMessage(new KuraPayload(), props("appId", "topic")));
-        verify(listener).onMessageConfirmed(id); // still only the first call
+
+        verifyNoInteractions(listener);
     }
 
     @Test

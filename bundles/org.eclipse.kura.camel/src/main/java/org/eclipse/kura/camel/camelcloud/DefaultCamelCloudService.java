@@ -149,11 +149,8 @@ public class DefaultCamelCloudService implements CamelCloudService {
 
         this.producerTemplate.sendBodyAndHeaders(target, message.getPayload(), headers);
 
-        final String id = String.valueOf(messageId);
-        for (final CloudDeliveryListener listener : this.deliveryListeners) {
-            listener.onMessageConfirmed(id);
-        }
-        return id;
+        // handing the message over to a Camel endpoint is not a delivery confirmation
+        return null;
     }
 
     @Override
