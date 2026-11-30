@@ -40,6 +40,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -241,7 +242,7 @@ public class DefaultCamelCloudServiceTest {
         startupCaptor.getValue().onCamelContextStarted(this.camelContextMock, false);
         verify(this.camelContextMock).addRoutes(any(RouteBuilder.class));
 
-        // unsubscribe removes the route
+        // unsubscribe removes the route, deferred in the same way
         Route routeMock = mock(Route.class);
         RouteController controllerMock = mock(RouteController.class);
         when(this.camelContextMock.getRoute(anyString())).thenReturn(routeMock);
@@ -249,8 +250,36 @@ public class DefaultCamelCloudServiceTest {
 
         dccs.unregisterSubscriber(listener);
 
+        verify(this.camelContextMock, times(2)).addStartupListener(startupCaptor.capture());
+        verify(this.camelContextMock, never()).removeRoute(anyString());
+
+        startupCaptor.getValue().onCamelContextStarted(this.camelContextMock, true);
         verify(controllerMock).stopRoute(anyString());
         verify(this.camelContextMock).removeRoute(anyString());
+    }
+
+    @Test
+    public void testSecondSubscriberOnSameTopicSharesTheRoute() throws Exception {
+        DefaultCamelCloudService dccs = new DefaultCamelCloudService(this.camelContextMock);
+
+        dccs.registerSubscriber(props("appId", "topic"), mock(CloudSubscriberListener.class));
+        dccs.registerSubscriber(props("appId", "topic"), mock(CloudSubscriberListener.class));
+
+        // only the first subscriber schedules the route creation
+        verify(this.camelContextMock).addStartupListener(any());
+    }
+
+    @Test
+    public void testUnsubscribingOneOfTwoSubscribersKeepsTheRoute() throws Exception {
+        DefaultCamelCloudService dccs = new DefaultCamelCloudService(this.camelContextMock);
+        CloudSubscriberListener first = mock(CloudSubscriberListener.class);
+
+        dccs.registerSubscriber(props("appId", "topic"), first);
+        dccs.registerSubscriber(props("appId", "topic"), mock(CloudSubscriberListener.class));
+        dccs.unregisterSubscriber(first);
+
+        // no route removal is scheduled while a subscriber is left
+        verify(this.camelContextMock).addStartupListener(any());
     }
 
     @Test
@@ -267,10 +296,13 @@ public class DefaultCamelCloudServiceTest {
         dccs.unregisterSubscriber(listener);
 
         ArgumentCaptor<StartupListener> startupCaptor = ArgumentCaptor.forClass(StartupListener.class);
-        verify(this.camelContextMock).addStartupListener(startupCaptor.capture());
-        startupCaptor.getValue().onCamelContextStarted(this.camelContextMock, false);
+        verify(this.camelContextMock, times(2)).addStartupListener(startupCaptor.capture());
+        for (StartupListener startupListener : startupCaptor.getAllValues()) {
+            startupListener.onCamelContextStarted(this.camelContextMock, false);
+        }
 
         verify(this.camelContextMock, never()).addRoutes(any(RouteBuilder.class));
+        verify(this.camelContextMock, never()).removeRoute(anyString());
     }
 
     @Test

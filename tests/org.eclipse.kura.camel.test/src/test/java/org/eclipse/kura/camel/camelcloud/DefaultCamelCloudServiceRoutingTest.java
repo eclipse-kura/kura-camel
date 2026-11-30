@@ -198,7 +198,63 @@ public class DefaultCamelCloudServiceRoutingTest {
 
         whenUnsubscribing(this.collector);
 
-        thenThereAreRoutes(0);
+        thenTheRoutesEventuallyAre(0);
+    }
+
+    @Test
+    public void everySubscriberOnTheSameTopicReceivesEveryMessage() throws KuraException, InterruptedException {
+        final Collector first = new Collector();
+        final Collector second = new Collector();
+        givenAStartedContext();
+        givenSubscribersOn("topic", first, second);
+        givenTheRoutesAreStarted(1);
+
+        whenPublishingMessages("topic", 5);
+
+        thenEachCollectorReceived(5, first, second);
+        thenThereAreRoutes(1);
+    }
+
+    @Test
+    public void remainingSubscriberKeepsReceivingAfterAnotherUnsubscribes() throws KuraException, InterruptedException {
+        final Collector leaving = new Collector();
+        final Collector staying = new Collector();
+        givenAStartedContext();
+        givenSubscribersOn("topic", leaving, staying);
+        givenTheRoutesAreStarted(1);
+
+        whenUnsubscribing(leaving);
+        whenPublishingMessages("topic", 1);
+
+        thenEachCollectorReceived(1, staying);
+        thenTheCollectorReceivedNothing(leaving);
+        thenThereAreRoutes(1);
+    }
+
+    @Test
+    public void listenerSubscribedToTwoTopicsLeavesNoRoutesWhenUnsubscribed() {
+        givenAStartedContext();
+        givenSubscribersOn("a", this.collector);
+        givenSubscribersOn("b", this.collector);
+        givenTheRoutesAreStarted(2);
+
+        whenUnsubscribing(this.collector);
+
+        thenTheRoutesEventuallyAre(0);
+    }
+
+    @Test
+    public void failingSubscriberDoesNotPreventOthersFromReceiving() throws KuraException, InterruptedException {
+        final CloudSubscriberListener failing = message -> {
+            throw new IllegalStateException("test");
+        };
+        givenAStartedContext();
+        givenSubscribersOn("topic", failing, this.collector);
+        givenTheRoutesAreStarted(1);
+
+        whenPublishingMessages("topic", 1);
+
+        thenEachCollectorReceived(1, this.collector);
     }
 
     @Test
@@ -244,6 +300,16 @@ public class DefaultCamelCloudServiceRoutingTest {
         awaitStartedRoutes(1);
     }
 
+    private void givenSubscribersOn(final String topic, final CloudSubscriberListener... listeners) {
+        for (final CloudSubscriberListener listener : listeners) {
+            this.service.registerSubscriber(subscription(topic, null), listener);
+        }
+    }
+
+    private void givenTheRoutesAreStarted(final int count) {
+        awaitStartedRoutes(count);
+    }
+
     private void givenAMessageAlreadyDelivered(final String topic) throws KuraException, InterruptedException {
         whenPublishing(topic, null, new byte[] {1});
         thenTheSubscriberReceivedBody(new byte[] {1});
@@ -286,6 +352,12 @@ public class DefaultCamelCloudServiceRoutingTest {
         final KuraPayload payload = new KuraPayload();
         payload.setBody(body);
         this.publishedId = this.service.publish(new KuraMessage(payload, subscription(topic, deviceId)));
+    }
+
+    private void whenPublishingMessages(final String topic, final int count) throws KuraException {
+        for (int i = 0; i < count; i++) {
+            whenPublishing(topic, null, new byte[] {(byte) i});
+        }
     }
 
     private void whenSendingPlainTextDirectlyToTheEndpoint(
@@ -334,6 +406,25 @@ public class DefaultCamelCloudServiceRoutingTest {
 
     private void thenThereAreRoutes(final int expected) {
         assertEquals(expected, this.context.getRoutes().size());
+    }
+
+    private void thenTheRoutesEventuallyAre(final int expected) {
+        // routes are removed asynchronously
+        awaitStartedRoutes(expected);
+    }
+
+    private void thenEachCollectorReceived(final int count, final Collector... collectors) throws InterruptedException {
+        for (final Collector c : collectors) {
+            for (int i = 0; i < count; i++) {
+                final KuraMessage message = c.messages.poll(AWAIT_SECONDS, TimeUnit.SECONDS);
+                assertNotNull("message " + i + " must be delivered to every subscriber", message);
+                assertArrayEquals(new byte[] {(byte) i}, message.getPayload().getBody());
+            }
+        }
+    }
+
+    private void thenTheCollectorReceivedNothing(final Collector c) throws InterruptedException {
+        assertNull(c.messages.poll(200, TimeUnit.MILLISECONDS));
     }
 
     private void thenTheDeliveryListenerWasNeverCalled() {

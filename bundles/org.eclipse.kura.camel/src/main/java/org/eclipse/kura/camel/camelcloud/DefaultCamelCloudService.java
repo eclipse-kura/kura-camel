@@ -29,17 +29,18 @@ import static org.eclipse.kura.camel.camelcloud.KuraCloudClientConstants.PROP_PR
 import static org.eclipse.kura.camel.camelcloud.KuraCloudClientConstants.PROP_QOS;
 import static org.eclipse.kura.camel.camelcloud.KuraCloudClientConstants.PROP_RETAIN;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
-import java.util.concurrent.Callable;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
 import org.apache.camel.CamelContext;
 import org.apache.camel.ProducerTemplate;
-import org.apache.camel.StartupListener;
 import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.impl.engine.DefaultShutdownStrategy;
 import org.apache.camel.spi.CamelEvent;
@@ -64,6 +65,13 @@ import org.slf4j.LoggerFactory;
  * {@code vm:<applicationId>:<topic>}), and
  * subscriptions are implemented by adding a Camel route consuming from that
  * same endpoint.
+ * </p>
+ * <p>
+ * All the listeners subscribed to the same application ID, topic and device ID
+ * share one route, which delivers every message to each of them. The route is
+ * added when the first listener subscribes and removed when the last one
+ * unsubscribes. Routes are added and removed asynchronously, once the Camel
+ * context has started.
  * </p>
  * <p>
  * The message properties understood by {@link #publish(KuraMessage)} and
@@ -93,7 +101,7 @@ public class DefaultCamelCloudService implements CamelCloudService {
     private final ProducerTemplate producerTemplate;
     private final ExecutorService executorService;
     private final Map<String, String> baseEndpoints = new ConcurrentHashMap<>();
-    private final Map<CloudSubscriberListener, Map<String, Object>> subscriptions = new ConcurrentHashMap<>();
+    private final Map<SubscriptionKey, Set<CloudSubscriberListener>> subscriptions = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<CloudConnectionListener> connectionListeners = new CopyOnWriteArrayList<>();
     private final ConnectionStateNotifier connectionStateNotifier = new ConnectionStateNotifier();
     private final Random messageIdRandom = new Random();
@@ -183,23 +191,36 @@ public class DefaultCamelCloudService implements CamelCloudService {
             return;
         }
 
-        this.subscriptions.put(cloudSubscriberListener, subscriptionProperties);
+        final SubscriptionKey key = new SubscriptionKey(applicationId, deviceId, topic);
+        final boolean[] firstListener = {false};
+        this.subscriptions.compute(key, (k, listeners) -> {
+            final Set<CloudSubscriberListener> result = listeners != null ? listeners : new CopyOnWriteArraySet<>();
+            firstListener[0] = listeners == null;
+            result.add(cloudSubscriberListener);
+            return result;
+        });
 
-        forkSubscribe(applicationId, deviceId, topic, cloudSubscriberListener);
+        if (firstListener[0]) {
+            scheduleRouteUpdate(key);
+        }
     }
 
     @Override
     public void unregisterSubscriber(CloudSubscriberListener cloudSubscriberListener) {
-        final Map<String, Object> props = this.subscriptions.remove(cloudSubscriberListener);
-        if (props == null) {
-            return;
-        }
+        for (final SubscriptionKey key : this.subscriptions.keySet()) {
+            final boolean[] lastListener = {false};
+            this.subscriptions.computeIfPresent(key, (k, listeners) -> {
+                if (!listeners.remove(cloudSubscriberListener) || !listeners.isEmpty()) {
+                    return listeners;
+                }
+                lastListener[0] = true;
+                return null;
+            });
 
-        doUnsubscribe(
-                asString(props.get(PROP_APP_ID)),
-                asString(props.get(PROP_DEVICE_ID)),
-                asString(props.get(PROP_APP_TOPIC)),
-                cloudSubscriberListener);
+            if (lastListener[0]) {
+                scheduleRouteUpdate(key);
+            }
+        }
     }
 
     @Override
@@ -259,8 +280,19 @@ public class DefaultCamelCloudService implements CamelCloudService {
         }
     }
 
-    private static String routeId(String applicationId, String deviceId, String topic, Object listener) {
-        return buildTopicName(applicationId, deviceId, topic) + "@" + System.identityHashCode(listener);
+    /**
+     * Identifies a subscription by the properties that select its Camel route.
+     * All the listeners registered with the same key share a single route.
+     */
+    private record SubscriptionKey(String applicationId, String deviceId, String topic) {
+
+        String internalQueue() {
+            return buildTopicName(this.applicationId, this.deviceId, this.topic);
+        }
+
+        String routeId() {
+            return "kura-cloud-subscription:" + internalQueue();
+        }
     }
 
     private static String buildTopicName(final String applicationId, final String deviceId, final String topic) {
@@ -272,9 +304,47 @@ public class DefaultCamelCloudService implements CamelCloudService {
         }
     }
 
-    private void doUnsubscribe(
-            final String applicationId, final String deviceId, final String topic, final CloudSubscriberListener l) {
-        final String routeId = routeId(applicationId, deviceId, topic, l);
+    private void scheduleRouteUpdate(final SubscriptionKey key) {
+        /*
+         * This construct is needed due to CAMEL-10206
+         *
+         * Routes are added and removed in the background since we currently may
+         * be in the process of starting the camel context. If that is the case
+         * then a newly added route won't be started since the camel context is
+         * in the "starting" mode. Events won't get processed.
+         *
+         * So we do fork off the route update after the camel context has been
+         * started. The executor is needed since, according to the camel javadoc
+         * on StartupListener, the camel context may still be in "starting" mode
+         * when the "onCamelContextStarted" method is called. The executor has a
+         * single thread, so the updates are serialized.
+         */
+        try {
+            this.camelContext.addStartupListener((context, alreadyStarted) -> this.executorService.submit(() -> {
+                updateRoute(key);
+                return null;
+            }));
+        } catch (Exception e) {
+            logger.warn("Failed to schedule the route update for '{}'", key.internalQueue(), e);
+        }
+    }
+
+    /**
+     * Adds or removes the route of a subscription so that it matches the
+     * current state of {@link #subscriptions}
+     */
+    private void updateRoute(final SubscriptionKey key) {
+        final boolean subscribed = this.subscriptions.containsKey(key);
+        final boolean routeExists = this.camelContext.getRoute(key.routeId()) != null;
+        if (subscribed && !routeExists) {
+            addRoute(key);
+        } else if (!subscribed && routeExists) {
+            removeRoute(key);
+        }
+    }
+
+    private void removeRoute(final SubscriptionKey key) {
+        final String routeId = key.routeId();
         try {
             ShutdownStrategy strategy = this.camelContext.getShutdownStrategy();
             if (strategy instanceof DefaultShutdownStrategy defaultShutdownStrategy
@@ -283,73 +353,25 @@ public class DefaultCamelCloudService implements CamelCloudService {
                 // we are "in shutdown" and would deadlock
                 return;
             }
-            if (this.camelContext.getRoute(routeId) != null) {
-                this.camelContext.getRouteController().stopRoute(routeId);
-                this.camelContext.removeRoute(routeId);
-            }
+            this.camelContext.getRouteController().stopRoute(routeId);
+            this.camelContext.removeRoute(routeId);
         } catch (Exception e) {
             logger.warn("Failed to remove subscription '{}'", routeId, e);
         }
     }
 
-    private void forkSubscribe(
-            final String applicationId,
-            final String deviceId,
-            final String topic,
-            final CloudSubscriberListener listener) {
-        /*
-         * This construct is needed due to CAMEL-10206
-         *
-         * It does fork off the subscription process, which actually creates a
-         * new camel route, into the background since we currently may be in the
-         * process of starting the camel context. If that is the case then the
-         * newly added route won't be started since the camel context is in the
-         * "starting" mode. Events won't get processed.
-         *
-         * So we do fork off the subscription process after the camel context
-         * has been started. The executor is needed since, according to the
-         * camel javadoc on StartupListener, the camel context may still be in
-         * "starting" mode when the "onCamelContextStarted" method is called.
-         */
-        try {
-            this.camelContext.addStartupListener(new StartupListener() {
-                @Override
-                public void onCamelContextStarted(CamelContext context, boolean alreadyStarted) throws Exception {
-                    DefaultCamelCloudService.this.executorService.submit(new Callable<Void>() {
-                        @Override
-                        public Void call() throws Exception {
-                            doSubscribe(applicationId, deviceId, topic, listener);
-                            return null;
-                        }
-                    });
-                }
-            });
-        } catch (Exception e) {
-            logger.warn("Failed to register subscription for '{}'", buildTopicName(applicationId, deviceId, topic), e);
-        }
-    }
-
-    private void doSubscribe(
-            final String applicationId,
-            final String deviceId,
-            final String topic,
-            final CloudSubscriberListener listener) {
-        if (!this.subscriptions.containsKey(listener)) {
-            // unregistered in the meantime
-            return;
-        }
-
-        final String internalQueue = buildTopicName(applicationId, deviceId, topic);
-        final String routeId = routeId(applicationId, deviceId, topic, listener);
-        if (logger.isDebugEnabled()) {
-            logger.debug("About to subscribe to '{}' / {}", target(applicationId, internalQueue), this.camelContext);
-        }
+    private void addRoute(final SubscriptionKey key) {
+        final String applicationId = key.applicationId();
+        final String topic = key.topic();
+        final String endpoint = target(applicationId, key.internalQueue());
+        final String routeId = key.routeId();
+        logger.debug("About to subscribe to '{}' / {}", endpoint, this.camelContext);
 
         try {
             this.camelContext.addRoutes(new RouteBuilder() {
                 @Override
                 public void configure() throws Exception {
-                    from(target(applicationId, internalQueue)).routeId(routeId).process(exchange -> {
+                    from(endpoint).routeId(routeId).process(exchange -> {
                         logger.debug("Processing: {}", exchange);
 
                         final Object body = exchange.getIn().getBody();
@@ -371,12 +393,22 @@ public class DefaultCamelCloudService implements CamelCloudService {
                                 PROP_CONTROL,
                                 exchange.getIn().getHeader(CAMEL_KURA_CLOUD_CONTROL, false, boolean.class));
 
-                        listener.onMessageArrived(new KuraMessage(payload, props));
+                        dispatch(key, new KuraMessage(payload, props));
                     });
                 }
             });
         } catch (Exception e) {
             logger.warn("Error while adding subscription route '{}'", routeId, e);
+        }
+    }
+
+    private void dispatch(final SubscriptionKey key, final KuraMessage message) {
+        for (final CloudSubscriberListener listener : this.subscriptions.getOrDefault(key, Collections.emptySet())) {
+            try {
+                listener.onMessageArrived(message);
+            } catch (Exception e) {
+                logger.warn("Subscriber {} failed to process a message on '{}'", listener, key.internalQueue(), e);
+            }
         }
     }
 

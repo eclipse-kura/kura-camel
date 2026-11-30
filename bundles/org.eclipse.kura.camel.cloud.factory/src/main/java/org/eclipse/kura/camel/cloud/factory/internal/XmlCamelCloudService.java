@@ -22,7 +22,6 @@ import static org.osgi.framework.Constants.SERVICE_PID;
 import java.io.ByteArrayInputStream;
 import java.util.Dictionary;
 import java.util.Hashtable;
-
 import org.apache.camel.ServiceStatus;
 import org.apache.camel.karaf.core.OsgiBeanRepository;
 import org.apache.camel.karaf.core.OsgiDefaultCamelContext;
@@ -101,7 +100,7 @@ public class XmlCamelCloudService {
         this.router.addComponent("kura-cloud", cloudComponent);
 
         final RoutesDefinition routesDefinition = new ModelParser(
-                new ByteArrayInputStream(this.configuration.getXml().getBytes()))
+                        new ByteArrayInputStream(this.configuration.getXml().getBytes()))
                 .parseRoutesDefinition()
                 .orElseThrow(() -> new IllegalArgumentException("The route definition contains no <routes> element"));
         this.router.addRouteDefinitions(routesDefinition.getRoutes());
@@ -124,10 +123,7 @@ public class XmlCamelCloudService {
         props.put(CloudConnectionFactory.KURA_CLOUD_CONNECTION_FACTORY_PID, PID);
 
         this.handle = this.context.registerService(
-                new String[] {
-                        CloudEndpoint.class.getName(),
-                        CloudConnectionManager.class.getName()
-                },
+                new String[] {CloudEndpoint.class.getName(), CloudConnectionManager.class.getName()},
                 this.service,
                 props);
     }
