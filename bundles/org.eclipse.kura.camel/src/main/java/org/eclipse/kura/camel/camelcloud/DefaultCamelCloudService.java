@@ -35,19 +35,13 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
-import java.util.function.Consumer;
 import org.apache.camel.CamelContext;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.impl.engine.DefaultShutdownStrategy;
-import org.apache.camel.spi.CamelEvent;
-import org.apache.camel.spi.CamelEvent.CamelContextStartedEvent;
-import org.apache.camel.spi.CamelEvent.CamelContextStoppingEvent;
 import org.apache.camel.spi.ShutdownStrategy;
-import org.apache.camel.support.EventNotifierSupport;
 import org.eclipse.kura.KuraErrorCode;
 import org.eclipse.kura.KuraException;
 import org.eclipse.kura.cloudconnection.listener.CloudConnectionListener;
@@ -82,12 +76,12 @@ import org.slf4j.LoggerFactory;
  * retain, priority and control, plus the optional device ID.
  * </p>
  * <p>
- * The connection state follows the lifecycle of the Camel context: registered
- * {@link CloudConnectionListener}s are notified when the context has started
- * and when it is stopping. Suspending and resuming the context are not
- * notified: Camel emits the resumed event before the context is back in the
- * started state. Message delivery is never
- * confirmed, so {@link #publish(KuraMessage)} returns {@code null} and
+ * The connection state follows the lifecycle of the Camel context, see
+ * {@link #isConnected()}. {@link CloudConnectionListener}s are never called:
+ * the context is started before this service is registered and is stopped
+ * after it is unregistered, so there is no state change a listener could
+ * observe. Message delivery is never confirmed, so
+ * {@link #publish(KuraMessage)} returns {@code null} and
  * {@link CloudDeliveryListener}s are never called.
  * </p>
  */
@@ -102,15 +96,12 @@ public class DefaultCamelCloudService implements CamelCloudService {
     private final ExecutorService executorService;
     private final Map<String, String> baseEndpoints = new ConcurrentHashMap<>();
     private final Map<SubscriptionKey, Set<CloudSubscriberListener>> subscriptions = new ConcurrentHashMap<>();
-    private final CopyOnWriteArrayList<CloudConnectionListener> connectionListeners = new CopyOnWriteArrayList<>();
-    private final ConnectionStateNotifier connectionStateNotifier = new ConnectionStateNotifier();
     private final Random messageIdRandom = new Random();
 
     public DefaultCamelCloudService(CamelContext camelContext) {
         this.camelContext = camelContext;
         this.producerTemplate = camelContext.createProducerTemplate();
         this.executorService = camelContext.getExecutorServiceManager().newThreadPool(this, "CamelCloudService", 0, 1);
-        this.camelContext.getManagementStrategy().addEventNotifier(this.connectionStateNotifier);
     }
 
     // Cloud connection manager API
@@ -132,12 +123,12 @@ public class DefaultCamelCloudService implements CamelCloudService {
 
     @Override
     public void registerCloudConnectionListener(CloudConnectionListener cloudConnectionListener) {
-        this.connectionListeners.add(cloudConnectionListener);
+        // the connection state never changes while this service is registered, so there is nothing to notify
     }
 
     @Override
     public void unregisterCloudConnectionListener(CloudConnectionListener cloudConnectionListener) {
-        this.connectionListeners.remove(cloudConnectionListener);
+        // the connection state never changes while this service is registered, so there is nothing to notify
     }
 
     // Cloud endpoint API
@@ -241,44 +232,11 @@ public class DefaultCamelCloudService implements CamelCloudService {
     }
 
     public void dispose() {
-        this.camelContext.getManagementStrategy().removeEventNotifier(this.connectionStateNotifier);
         this.subscriptions.clear();
         this.camelContext.getExecutorServiceManager().shutdown(this.executorService);
     }
 
     // Helpers
-
-    /**
-     * Maps the Camel context lifecycle events to {@link CloudConnectionListener} calls
-     */
-    private final class ConnectionStateNotifier extends EventNotifierSupport {
-
-        ConnectionStateNotifier() {
-            setIgnoreExchangeEvents(true);
-            setIgnoreRouteEvents(true);
-            setIgnoreServiceEvents(true);
-            setIgnoreStepEvents(true);
-        }
-
-        @Override
-        public void notify(final CamelEvent event) {
-            if (event instanceof CamelContextStartedEvent) {
-                notifyConnectionListeners(CloudConnectionListener::onConnectionEstablished);
-            } else if (event instanceof CamelContextStoppingEvent) {
-                notifyConnectionListeners(CloudConnectionListener::onDisconnected);
-            }
-        }
-
-        private void notifyConnectionListeners(final Consumer<CloudConnectionListener> event) {
-            for (final CloudConnectionListener listener : DefaultCamelCloudService.this.connectionListeners) {
-                try {
-                    event.accept(listener);
-                } catch (Exception e) {
-                    logger.warn("Connection listener {} failed", listener, e);
-                }
-            }
-        }
-    }
 
     /**
      * Identifies a subscription by the properties that select its Camel route.

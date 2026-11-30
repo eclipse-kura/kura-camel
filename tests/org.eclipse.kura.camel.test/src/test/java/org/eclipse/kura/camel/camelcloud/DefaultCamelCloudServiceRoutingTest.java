@@ -26,13 +26,11 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.apache.camel.CamelContext;
@@ -63,7 +61,6 @@ public class DefaultCamelCloudServiceRoutingTest {
     private String app;
 
     private Collector collector;
-    private ConnectionRecorder connectionRecorder;
     private CloudDeliveryListener deliveryListener;
     private String publishedId;
     private KuraMessage received;
@@ -104,23 +101,15 @@ public class DefaultCamelCloudServiceRoutingTest {
     }
 
     @Test
-    public void connectionListenerIsNotifiedWhenContextStarts() {
+    public void connectionListenerIsNeverNotified() {
+        final CloudConnectionListener listener = givenAConnectionListener();
         givenAStoppedContext();
-        givenARegisteredConnectionRecorder();
+        givenARegisteredConnectionListener(listener);
 
         whenTheContextIsStarted();
-
-        thenTheConnectionEventsAre("established, connected=true");
-    }
-
-    @Test
-    public void connectionListenerIsNotifiedWhenContextStops() {
-        givenAStartedContext();
-        givenARegisteredConnectionRecorder();
-
         whenTheContextIsStopped();
 
-        thenTheConnectionEventsAre("disconnected, connected=false");
+        thenTheConnectionListenerWasNeverCalled(listener);
     }
 
     @Test
@@ -315,9 +304,8 @@ public class DefaultCamelCloudServiceRoutingTest {
         thenTheSubscriberReceivedBody(new byte[] {1});
     }
 
-    private void givenARegisteredConnectionRecorder() {
-        this.connectionRecorder = new ConnectionRecorder();
-        this.service.registerCloudConnectionListener(this.connectionRecorder);
+    private void givenARegisteredConnectionListener(final CloudConnectionListener listener) {
+        this.service.registerCloudConnectionListener(listener);
     }
 
     private void givenARegisteredDeliveryListener() {
@@ -431,10 +419,6 @@ public class DefaultCamelCloudServiceRoutingTest {
         verifyNoInteractions(this.deliveryListener);
     }
 
-    private void thenTheConnectionEventsAre(final String... expected) {
-        assertEquals(Arrays.asList(expected), this.connectionRecorder.events);
-    }
-
     /**
      * Utilities
      */
@@ -471,31 +455,6 @@ public class DefaultCamelCloudServiceRoutingTest {
         }
         return routes.stream()
                 .allMatch(r -> this.context.getRouteController().getRouteStatus(r.getId()) == ServiceStatus.Started);
-    }
-
-    /**
-     * Records the connection events together with the connection state seen
-     * while each event is delivered.
-     */
-    private class ConnectionRecorder implements CloudConnectionListener {
-
-        final List<String> events = new CopyOnWriteArrayList<>();
-
-        @Override
-        public void onConnectionEstablished() {
-            this.events.add("established, connected=" + DefaultCamelCloudServiceRoutingTest.this.service.isConnected());
-        }
-
-        @Override
-        public void onDisconnected() {
-            this.events.add(
-                    "disconnected, connected=" + DefaultCamelCloudServiceRoutingTest.this.service.isConnected());
-        }
-
-        @Override
-        public void onConnectionLost() {
-            this.events.add("lost");
-        }
     }
 
     private static class Collector implements CloudSubscriberListener {

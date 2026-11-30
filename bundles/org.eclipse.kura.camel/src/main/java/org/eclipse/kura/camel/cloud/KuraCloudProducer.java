@@ -98,7 +98,7 @@ public class KuraCloudProducer extends DefaultProducer {
         properties.put(PROP_RETAIN, retain);
         properties.put(PROP_PRIORITY, priority);
         properties.put(PROP_CONTROL, control);
-        if (deviceId != null) {
+        if (control && deviceId != null) {
             properties.put(PROP_DEVICE_ID, deviceId);
         }
 

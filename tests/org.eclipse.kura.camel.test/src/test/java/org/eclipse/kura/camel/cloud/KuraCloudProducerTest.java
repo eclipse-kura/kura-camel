@@ -110,7 +110,7 @@ public class KuraCloudProducerTest {
 
     @Test
     public void testProcessNoControl() throws Exception {
-        // process with body and no control flag
+        // process with body and no control flag: the device id is not published
 
         Fixture f = new Fixture().headers(false, "id");
         byte[] body = new byte[] {0x01, 0x02, 0x03};
@@ -119,7 +119,7 @@ public class KuraCloudProducerTest {
         KuraMessage published = f.process();
 
         assertCommonProperties(published.getProperties(), false);
-        assertEquals("id", published.getProperties().get(PROP_DEVICE_ID));
+        assertFalse(published.getProperties().containsKey(PROP_DEVICE_ID));
         assertArrayEquals(body, published.getPayload().getBody());
     }
 
